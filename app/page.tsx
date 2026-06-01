@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { IncidentFlowChart } from "@/components/IncidentFlowChart";
 import { FAULT_CHANNELS, INCIDENT_STEPS } from "@/lib/channels";
 import type { DemoConfig, WorkflowExecution } from "@/lib/types";
 
@@ -130,6 +131,16 @@ export default function DemoPage() {
     [selected]
   );
 
+  const activeWorkflowStep = useMemo(() => {
+    if (!execution) return undefined;
+    const steps = execution.stepExecutions ?? [];
+    const running = steps.find((s) => s.status === "running");
+    if (running) return running.stepId;
+    if (execution.currentNodeId) return execution.currentNodeId;
+    const lastDone = [...steps].reverse().find((s) => s.status === "completed");
+    return lastDone?.stepId;
+  }, [execution]);
+
   return (
     <main className="page">
       <header className="hero">
@@ -150,6 +161,8 @@ export default function DemoPage() {
         )}
       </header>
 
+      <div className="demo-layout">
+        <div className="demo-main">
       <section className="panel">
         <h2>1 · Choose a network fault</h2>
         <div className="grid">
@@ -261,6 +274,16 @@ export default function DemoPage() {
           </ul>
         )}
       </section>
+        </div>
+
+        <aside className="demo-aside">
+          <IncidentFlowChart
+            fault={selectedFault ?? null}
+            phase={phase}
+            workflowStep={activeWorkflowStep}
+          />
+        </aside>
+      </div>
 
       <footer className="footer">
         <a href="https://github.com/poulsbopete/adaptive-networks" target="_blank" rel="noopener noreferrer">
@@ -274,9 +297,29 @@ export default function DemoPage() {
 
       <style jsx>{`
         .page {
-          max-width: 1100px;
+          max-width: 1320px;
           margin: 0 auto;
           padding: 2rem 1.25rem 4rem;
+        }
+        .demo-layout {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) minmax(300px, 400px);
+          gap: 1.25rem;
+          align-items: start;
+        }
+        .demo-main {
+          min-width: 0;
+        }
+        .demo-aside {
+          min-width: 0;
+        }
+        @media (max-width: 980px) {
+          .demo-layout {
+            grid-template-columns: 1fr;
+          }
+          .demo-aside :global(.flow-chart) {
+            position: static;
+          }
         }
         .hero {
           margin-bottom: 2rem;
