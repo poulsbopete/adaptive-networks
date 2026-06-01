@@ -11,6 +11,14 @@ export interface FaultChannel {
 
 export const FAULT_CHANNELS: FaultChannel[] = [
   {
+    channel: 4,
+    name: "Interface Error Spike",
+    severity: "low",
+    errorType: "INTF-4-INPUTERR-SPIKE",
+    remediationAction: "bounce_interface",
+    description: "Elevated input/CRC errors on a core interface",
+  },
+  {
     channel: 1,
     name: "MAC Address Flapping",
     severity: "low",
@@ -33,14 +41,6 @@ export const FAULT_CHANNELS: FaultChannel[] = [
     errorType: "BGP-3-NOTIFICATION",
     remediationAction: "reset_bgp_session",
     description: "BGP session repeatedly flapping between Established and Idle",
-  },
-  {
-    channel: 4,
-    name: "Interface Error Spike",
-    severity: "low",
-    errorType: "INTF-4-INPUTERR-SPIKE",
-    remediationAction: "bounce_interface",
-    description: "Elevated input/CRC errors on a core interface",
   },
 ];
 
