@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Adaptive Networks NOC dashboard NDJSON with Vega panels (Kibana 9.4+)."""
+"""Generate Adaptive Networks NOC dashboard NDJSON (Web Traffic-style layout, Vega + ES|QL)."""
 
 from __future__ import annotations
 
@@ -10,15 +10,34 @@ DASHBOARD_ID = "adaptive-networks-noc"
 LOGS_INDEX = "logs*"
 FAULT_STREAM = f"logs.otel.{NAMESPACE}, logs.otel.{NAMESPACE}.*"
 
+SERVICE_FILTER = 'service.name == "network-controller"'
+TIME_WHERE = "@timestamp >= ?_tstart AND @timestamp <= ?_tend"
 FAULT_FILTER = (
     'severity_text == "ERROR" AND ('
     'body.text LIKE "*SW_MATM*" OR body.text LIKE "*SPANTREE*" OR '
     'body.text LIKE "*BGP-3*" OR body.text LIKE "*INTF-4*")'
 )
-SERVICE_FILTER = 'service.name == "network-controller"'
+
+FAULT_CASE = (
+    'CASE('
+    'body.text LIKE "*SW_MATM*", "MAC Flap", '
+    'body.text LIKE "*SPANTREE*", "STP", '
+    'body.text LIKE "*BGP-3*", "BGP", '
+    'body.text LIKE "*INTF-4*", "Interface", '
+    '"Other")'
+)
+
+FAULT_COLORS = {
+    "MAC Flap": "#6092C0",
+    "STP": "#BF4040",
+    "BGP": "#F5A623",
+    "Interface": "#54B399",
+    "Other": "#888888",
+}
 
 VEGA_CONFIG = {
-    "axis": {"domainColor": "#444", "tickColor": "#444"},
+    "axis": {"domainColor": "#444", "tickColor": "#444", "labelColor": "#ccc", "titleColor": "#ccc"},
+    "legend": {"labelColor": "#ccc", "titleColor": "#ccc"},
     "view": {"stroke": None},
 }
 
@@ -26,7 +45,7 @@ VEGA_CONFIG = {
 def _vega_lite(title: str, query: str, *, subtitle: str = "", context: bool = True) -> dict:
     spec: dict = {
         "$schema": "https://vega.github.io/schema/vega-lite/v6.json",
-        "title": {"text": title, "subtitle": subtitle, "anchor": "start"},
+        "title": {"text": title, "subtitle": subtitle, "anchor": "start", "color": "#ddd", "subtitleColor": "#999"},
         "autosize": {"type": "fit", "contains": "padding"},
         "config": VEGA_CONFIG,
         "data": {
@@ -42,44 +61,136 @@ def _vega_lite(title: str, query: str, *, subtitle: str = "", context: bool = Tr
     return spec
 
 
-def _metric_spec(title: str, query: str, subtitle: str = "") -> dict:
+def _metric_spec(
+    title: str,
+    query: str,
+    *,
+    subtitle: str = "",
+    field: str = "count",
+    format: str = ",.0f",
+    suffix: str = "",
+    color: str = "#6092C0",
+) -> dict:
     spec = _vega_lite(title, query, subtitle=subtitle)
     spec["mark"] = {
         "type": "text",
-        "fontSize": 36,
+        "fontSize": 34,
         "fontWeight": "bold",
-        "color": "#6092C0",
+        "color": color,
         "baseline": "middle",
     }
     spec["encoding"] = {
-        "text": {"field": "count", "type": "quantitative", "format": ",.0f"}
+        "text": {
+            "field": field,
+            "type": "quantitative",
+            "format": format,
+        }
     }
+    if suffix:
+        spec["transform"] = [{"calculate": f"format(datum.{field}, '{format}') + '{suffix}'", "as": "label"}]
+        spec["encoding"]["text"] = {"field": "label", "type": "nominal"}
     return spec
 
 
-def _time_series_spec(title: str, query: str, *, area: bool = False, color_field: str | None = None) -> dict:
-    spec = _vega_lite(title, query)
-    mark_type = "area" if area and not color_field else "line"
-    spec["mark"] = {
-        "type": mark_type,
-        "point": {"filled": True, "size": 60},
-        "tooltip": True,
-        "strokeWidth": 2,
-        "opacity": 0.85 if area else 1,
+def _percent_metric_spec(title: str, query: str, *, subtitle: str = "", warn_above: float = 25.0) -> dict:
+    """Single KPI showing a percentage with traffic-light coloring."""
+    spec = _vega_lite(title, query, subtitle=subtitle)
+    color_scale = {
+        "field": "pct",
+        "type": "quantitative",
+        "scale": {"domain": [0, warn_above, 100], "range": ["#54B399", "#F5A623", "#BF4040"]},
+        "legend": None,
     }
-    encoding: dict = {
+    spec["layer"] = [
+        {
+            "mark": {"type": "rect", "cornerRadius": 6, "opacity": 0.15},
+            "encoding": {"color": color_scale},
+        },
+        {
+            "transform": [{"calculate": "format(datum.pct, '.1f') + '%'", "as": "label"}],
+            "mark": {
+                "type": "text",
+                "fontSize": 34,
+                "fontWeight": "bold",
+                "baseline": "middle",
+            },
+            "encoding": {
+                "text": {"field": "label", "type": "nominal"},
+                "color": color_scale,
+            },
+        },
+    ]
+    return spec
+
+
+def _stacked_area_spec(title: str, query: str, *, color_field: str, subtitle: str = "") -> dict:
+    spec = _vega_lite(title, query, subtitle=subtitle)
+    domain = list(FAULT_COLORS.keys())
+    colors = [FAULT_COLORS[k] for k in domain]
+    spec["mark"] = {"type": "area", "tooltip": True, "interpolate": "monotone", "opacity": 0.82}
+    spec["encoding"] = {
         "x": {
             "field": "bucket",
             "type": "temporal",
             "title": None,
             "axis": {"labelAngle": 0, "tickCount": 8},
         },
-        "y": {"field": "count", "type": "quantitative", "title": "Count"},
+        "y": {"field": "count", "type": "quantitative", "title": "Events", "stack": "zero"},
+        "color": {
+            "field": color_field,
+            "type": "nominal",
+            "title": None,
+            "scale": {"domain": domain, "range": colors},
+        },
     }
-    if color_field:
-        spec["mark"]["type"] = "line"
-        encoding["color"] = {"field": color_field, "type": "nominal", "title": None}
-    spec["encoding"] = encoding
+    return spec
+
+
+def _horizontal_bar_spec(title: str, query: str, *, label_field: str = "fault", subtitle: str = "") -> dict:
+    spec = _vega_lite(title, query, subtitle=subtitle)
+    domain = list(FAULT_COLORS.keys())
+    colors = [FAULT_COLORS[k] for k in domain]
+    spec["mark"] = {"type": "bar", "tooltip": True, "cornerRadiusEnd": 4}
+    spec["encoding"] = {
+        "y": {
+            "field": label_field,
+            "type": "nominal",
+            "title": None,
+            "sort": "-x",
+            "axis": {"labelLimit": 120},
+        },
+        "x": {"field": "count", "type": "quantitative", "title": "Events"},
+        "color": {
+            "field": label_field,
+            "type": "nominal",
+            "legend": None,
+            "scale": {"domain": domain, "range": colors},
+        },
+    }
+    return spec
+
+
+def _severity_timeline_spec(title: str, query: str, *, subtitle: str = "") -> dict:
+    spec = _vega_lite(title, query, subtitle=subtitle)
+    spec["mark"] = {"type": "area", "tooltip": True, "interpolate": "monotone", "opacity": 0.75}
+    spec["encoding"] = {
+        "x": {
+            "field": "bucket",
+            "type": "temporal",
+            "title": None,
+            "axis": {"labelAngle": 0, "tickCount": 8},
+        },
+        "y": {"field": "count", "type": "quantitative", "title": "Logs", "stack": "zero"},
+        "color": {
+            "field": "severity",
+            "type": "nominal",
+            "title": None,
+            "scale": {
+                "domain": ["INFO", "ERROR", "WARN"],
+                "range": ["#54B399", "#BF4040", "#F5A623"],
+            },
+        },
+    }
     return spec
 
 
@@ -89,21 +200,21 @@ def _fault_logs_table_spec() -> dict:
         f"| WHERE @timestamp >= ?_tstart AND @timestamp <= ?_tend "
         f'AND severity_text == "ERROR" AND body.text LIKE "*-*" '
         f"| EVAL log_msg = COALESCE(TO_STRING(body.text), TO_STRING(message), \"(no message)\"), "
-        f"service_name = COALESCE(TO_STRING(service.name), \"unknown\"), "
+        f"fault = {FAULT_CASE}, "
         f'severity = COALESCE(TO_STRING(severity_text), "ERROR"), event_time = @timestamp '
         f"| SORT event_time DESC "
-        f"| LIMIT 25"
+        f"| LIMIT 30"
     )
     return {
         "$schema": "https://vega.github.io/schema/vega/v6.json",
-        "title": "Recent network fault logs",
+        "title": {"text": "Recent network fault logs", "color": "#ddd"},
         "autosize": {"type": "fit", "contains": "padding"},
         "padding": 8,
         "config": VEGA_CONFIG,
         "data": [
             {
                 "name": "logs",
-                "url": {"%type%": "esql", "%timefield%": "@timestamp", "query": query},
+                "url": {"%type%": "esql", "%timefield%": "@timestamp", "query": query, "%context%": True},
                 "format": {"type": "json", "property": "values"},
                 "transform": [
                     {"type": "window", "ops": ["row_number"], "as": ["row"]},
@@ -114,8 +225,8 @@ def _fault_logs_table_spec() -> dict:
                             "isValid(datum.event_time)"
                             " ? timeFormat(toDate(datum.event_time), '%Y-%m-%d %H:%M:%S')"
                             " : '(unknown time)'"
-                            " + '  [' + (datum.severity || 'ERROR') + ']  '"
-                            " + slice(datum.log_msg || '(no message)', 0, 140)"
+                            " + '  [' + (datum.fault || 'Other') + ']  '"
+                            " + slice(datum.log_msg || '(no message)', 0, 130)"
                         ),
                     },
                 ],
@@ -127,7 +238,7 @@ def _fault_logs_table_spec() -> dict:
                 "type": "band",
                 "domain": {"data": "logs", "field": "row"},
                 "range": "height",
-                "padding": 0.05,
+                "padding": 0.04,
             }
         ],
         "marks": [
@@ -149,68 +260,101 @@ def _fault_logs_table_spec() -> dict:
 
 
 def _visualizations() -> list[tuple[str, str, dict]]:
-    time_where = "@timestamp >= ?_tstart AND @timestamp <= ?_tend"
+    fault_eval = f"| EVAL fault = {FAULT_CASE}"
     return [
         (
-            "adaptive-networks-noc-fault-errors",
-            "Network fault errors",
+            "adaptive-networks-noc-fault-events",
+            "Fault events",
             _metric_spec(
-                "Network fault errors",
-                f"FROM {LOGS_INDEX} | WHERE {time_where} AND {SERVICE_FILTER} AND {FAULT_FILTER} "
+                "Fault events",
+                f"FROM {LOGS_INDEX} | WHERE {TIME_WHERE} AND {SERVICE_FILTER} AND {FAULT_FILTER} "
                 f"| STATS count = COUNT(*)",
-                "Cisco-style fault signatures",
+                subtitle="Cisco-style ERROR signatures",
+                color="#6092C0",
             ),
         ),
         (
-            "adaptive-networks-noc-controller-logs",
-            "Network controller logs",
+            "adaptive-networks-noc-fault-types",
+            "Active fault types",
             _metric_spec(
-                "Network controller logs",
-                f"FROM {LOGS_INDEX} | WHERE {time_where} AND {SERVICE_FILTER} "
-                f"| STATS count = COUNT(*)",
-                "All severities",
+                "Active fault types",
+                f"FROM {LOGS_INDEX} | WHERE {TIME_WHERE} AND {SERVICE_FILTER} AND {FAULT_FILTER} "
+                f"{fault_eval} | STATS count = COUNT_DISTINCT(fault)",
+                subtitle="Distinct fault classes in range",
+                color="#54B399",
             ),
         ),
         (
-            "adaptive-networks-noc-error-severity",
-            "ERROR severity",
-            _metric_spec(
-                "ERROR severity",
-                f"FROM {LOGS_INDEX} | WHERE {time_where} AND {SERVICE_FILTER} "
-                f'AND severity_text == "ERROR" | STATS count = COUNT(*)',
-                "network-controller",
+            "adaptive-networks-noc-high-severity-pct",
+            "High severity (%)",
+            _percent_metric_spec(
+                "High severity (%)",
+                f"FROM {LOGS_INDEX} | WHERE {TIME_WHERE} AND {SERVICE_FILTER} AND {FAULT_FILTER} "
+                f"| EVAL is_high = CASE(body.text LIKE \"*SPANTREE*\" OR body.text LIKE \"*BGP-3*\", 1, 0) "
+                f"| STATS total = COUNT(*), high = SUM(is_high) "
+                f"| EVAL pct = CASE(total > 0, ROUND(high * 100.0 / total, 1), 0.0) "
+                f"| KEEP pct",
+                subtitle="STP + BGP share of fault events",
+                warn_above=40.0,
             ),
         ),
         (
-            "adaptive-networks-noc-info-logs",
-            "Baseline INFO logs",
-            _metric_spec(
-                "Baseline INFO logs",
-                f"FROM {LOGS_INDEX} | WHERE {time_where} AND {SERVICE_FILTER} "
-                f'AND severity_text == "INFO" | STATS count = COUNT(*)',
-                "Polling telemetry",
+            "adaptive-networks-noc-l2-fault-pct",
+            "L2 / access (%)",
+            _percent_metric_spec(
+                "L2 / access (%)",
+                f"FROM {LOGS_INDEX} | WHERE {TIME_WHERE} AND {SERVICE_FILTER} AND {FAULT_FILTER} "
+                f"| EVAL is_l2 = CASE(body.text LIKE \"*SW_MATM*\" OR body.text LIKE \"*INTF-4*\", 1, 0) "
+                f"| STATS total = COUNT(*), l2 = SUM(is_l2) "
+                f"| EVAL pct = CASE(total > 0, ROUND(l2 * 100.0 / total, 1), 0.0) "
+                f"| KEEP pct",
+                subtitle="MAC flap + interface errors",
+                warn_above=60.0,
             ),
         ),
         (
             "adaptive-networks-noc-fault-timeline",
-            "Fault errors over time",
-            _time_series_spec(
-                "Fault errors over time",
-                f"FROM {LOGS_INDEX} | WHERE {time_where} AND {SERVICE_FILTER} AND {FAULT_FILTER} "
-                f"| STATS count = COUNT(*) BY bucket = DATE_TRUNC(5 minutes, @timestamp) "
+            "Fault types over time",
+            _stacked_area_spec(
+                "Fault types over time",
+                f"FROM {LOGS_INDEX} | WHERE {TIME_WHERE} AND {SERVICE_FILTER} AND {FAULT_FILTER} "
+                f"{fault_eval} "
+                f"| STATS count = COUNT(*) BY bucket = DATE_TRUNC(5 minutes, @timestamp), fault "
                 f"| SORT bucket ASC",
-                area=True,
+                color_field="fault",
+                subtitle="Stacked by fault class (CH01–CH04)",
+            ),
+        ),
+        (
+            "adaptive-networks-noc-fault-mix",
+            "Fault mix by type",
+            _horizontal_bar_spec(
+                "Fault mix by type",
+                f"FROM {LOGS_INDEX} | WHERE {TIME_WHERE} AND {SERVICE_FILTER} AND {FAULT_FILTER} "
+                f"{fault_eval} | STATS count = COUNT(*) BY fault | SORT count DESC",
+                subtitle="Distribution across simulated channels",
+            ),
+        ),
+        (
+            "adaptive-networks-noc-controller-health",
+            "Controller log volume",
+            _metric_spec(
+                "Controller log volume",
+                f"FROM {LOGS_INDEX} | WHERE {TIME_WHERE} AND {SERVICE_FILTER} "
+                f"| STATS count = COUNT(*)",
+                subtitle="All severities · network-controller",
+                color="#9170B8",
             ),
         ),
         (
             "adaptive-networks-noc-severity-timeline",
             "Logs by severity",
-            _time_series_spec(
+            _severity_timeline_spec(
                 "Logs by severity",
-                f"FROM {LOGS_INDEX} | WHERE {time_where} AND {SERVICE_FILTER} "
+                f"FROM {LOGS_INDEX} | WHERE {TIME_WHERE} AND {SERVICE_FILTER} "
                 f"| STATS count = COUNT(*) BY bucket = DATE_TRUNC(5 minutes, @timestamp), severity_text "
                 f"| RENAME severity_text AS severity | SORT bucket ASC",
-                color_field="severity",
+                subtitle="Baseline INFO polling vs ERROR faults",
             ),
         ),
         (
@@ -247,14 +391,17 @@ def _build_vis_object(viz_id: str, title: str, spec: dict) -> dict:
 
 
 def _dashboard_panels() -> tuple[list[dict], list[dict]]:
+    # Web Traffic-style grid (48 columns)
     layout = [
-        ("adaptive-networks-noc-fault-errors", 0, 2, 12, 6),
-        ("adaptive-networks-noc-controller-logs", 12, 2, 12, 6),
-        ("adaptive-networks-noc-error-severity", 24, 2, 12, 6),
-        ("adaptive-networks-noc-info-logs", 36, 2, 12, 6),
-        ("adaptive-networks-noc-fault-timeline", 0, 8, 24, 12),
-        ("adaptive-networks-noc-severity-timeline", 24, 8, 24, 12),
-        ("adaptive-networks-noc-fault-logs", 0, 20, 48, 14),
+        ("adaptive-networks-noc-fault-events", 0, 2, 12, 7),
+        ("adaptive-networks-noc-fault-types", 12, 2, 12, 7),
+        ("adaptive-networks-noc-high-severity-pct", 24, 2, 12, 7),
+        ("adaptive-networks-noc-l2-fault-pct", 36, 2, 12, 7),
+        ("adaptive-networks-noc-fault-timeline", 0, 9, 30, 14),
+        ("adaptive-networks-noc-fault-mix", 30, 9, 18, 14),
+        ("adaptive-networks-noc-controller-health", 30, 23, 9, 7),
+        ("adaptive-networks-noc-severity-timeline", 39, 23, 9, 7),
+        ("adaptive-networks-noc-fault-logs", 0, 23, 30, 12),
     ]
 
     panels: list[dict] = [
@@ -263,9 +410,12 @@ def _dashboard_panels() -> tuple[list[dict], list[dict]]:
             "embeddableConfig": {
                 "content": (
                     "## Adaptive Networks NOC\n"
-                    "Simulated Cisco-style router/switch telemetry from "
-                    f"`logs.otel.{NAMESPACE}`. Inject faults via the demo UI or "
-                    "`python simulator/chaos_inject.py`."
+                    "Telemetry sources on **otel-demo**:\n"
+                    "- **OTel logs** — Cisco syslog mnemonics → `logs.otel.adaptive-networks`\n"
+                    "- **OTel metrics** — `network.*` gauges via OTLP → `metrics-*`\n"
+                    "- **Prometheus metrics** — otel-demo shop/K8s scrape targets (hybrid RCA)\n\n"
+                    "Inject faults via the [demo UI](https://adaptive-networks.vercel.app) or "
+                    "`python simulator/chaos_inject.py on <1-4>`."
                 )
             },
             "panelIndex": "p_intro",
@@ -279,7 +429,7 @@ def _dashboard_panels() -> tuple[list[dict], list[dict]]:
         panel_ref = f"panel_{index}"
         panels.append(
             {
-                "embeddableConfig": {"hidePanelTitles": True},
+                "embeddableConfig": {},
                 "gridData": {"x": x, "y": y, "w": w, "h": h, "i": panel_index},
                 "panelIndex": panel_index,
                 "panelRefName": panel_ref,
@@ -300,22 +450,30 @@ def generate_dashboard_ndjson() -> str:
     panels, references = _dashboard_panels()
     dashboard = {
         "attributes": {
-            "description": "Network operations view for simulated router/switch faults on otel-demo",
+            "description": "Network operations center view for simulated router/switch faults (Adaptive Networks demo)",
             "kibanaSavedObjectMeta": {
                 "searchSourceJSON": json.dumps(
                     {
                         "query": {
                             "language": "kuery",
-                            "query": f'service.name: "network-controller"',
+                            "query": 'service.name: "network-controller"',
                         },
                         "filter": [],
                     }
                 )
             },
-            "optionsJSON": json.dumps({"hidePanelTitles": False, "useMargins": True}),
+            "optionsJSON": json.dumps(
+                {
+                    "hidePanelTitles": False,
+                    "useMargins": True,
+                    "syncColors": False,
+                    "syncCursor": True,
+                    "syncTooltips": True,
+                }
+            ),
             "panelsJSON": json.dumps(panels),
             "refreshInterval": {"pause": False, "value": 30000},
-            "timeFrom": "now-7d",
+            "timeFrom": "now-24h",
             "timeRestore": True,
             "timeTo": "now",
             "title": "Adaptive Networks NOC",

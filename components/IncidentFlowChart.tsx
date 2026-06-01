@@ -39,12 +39,14 @@ const PHASE_RANK: Record<Phase, number> = {
 
 const NODES: NodeDef[] = [
   { id: "fault", col: 0, y: 24, h: 52, label: "Network fault", tone: "break" },
-  { id: "logs", col: 0, y: 108, h: 44, label: "ERROR syslog", sub: "OTLP inject", tone: "break" },
-  { id: "stream", col: 0, y: 178, h: 44, label: "Elastic ingest", sub: "logs.otel.adaptive-networks", tone: "neutral" },
-  { id: "alert", col: 1, y: 32, h: 44, label: "Alert rule", sub: "~60s evaluation", tone: "detect" },
-  { id: "workflow", col: 1, y: 98, h: 44, label: "Workflow", sub: "Incident response", tone: "detect" },
-  { id: "rca", col: 1, y: 164, h: 44, label: "Agent RCA", sub: "adaptive-networks-analyst", tone: "detect" },
-  { id: "case", col: 1, y: 230, h: 44, label: "Case", sub: "Hybrid correlation", tone: "detect" },
+  { id: "logs", col: 0, y: 96, h: 40, label: "OTel logs", sub: "OTLP /v1/logs", tone: "break" },
+  { id: "metrics", col: 0, y: 152, h: 40, label: "OTel metrics", sub: "OTLP /v1/metrics", tone: "break" },
+  { id: "stream", col: 0, y: 208, h: 44, label: "Elastic ingest", sub: "logs + metrics streams", tone: "neutral" },
+  { id: "prom", col: 1, y: 24, h: 40, label: "Prometheus", sub: "otel-demo services", tone: "neutral" },
+  { id: "alert", col: 1, y: 84, h: 44, label: "Alert rule", sub: "~60s · OTel logs", tone: "detect" },
+  { id: "workflow", col: 1, y: 150, h: 44, label: "Workflow", sub: "Incident response", tone: "detect" },
+  { id: "rca", col: 1, y: 216, h: 44, label: "Agent RCA", sub: "logs + Prom metrics", tone: "detect" },
+  { id: "case", col: 1, y: 282, h: 44, label: "Case", sub: "Hybrid correlation", tone: "detect" },
   { id: "hitl", col: 2, y: 32, h: 44, label: "Human approval", sub: "waitForInput", tone: "hitl" },
   { id: "remediate", col: 2, y: 108, h: 44, label: "Remediation", tone: "fix" },
   { id: "queue", col: 2, y: 178, h: 44, label: "Action queue", sub: "remediation index", tone: "fix" },
@@ -54,7 +56,10 @@ const NODES: NodeDef[] = [
 
 const LINKS: LinkDef[] = [
   { from: "fault", to: "logs", minPhase: "injecting" },
+  { from: "fault", to: "metrics", minPhase: "injecting" },
   { from: "logs", to: "stream", minPhase: "injecting" },
+  { from: "metrics", to: "stream", minPhase: "injecting" },
+  { from: "prom", to: "rca", minPhase: "running" },
   { from: "stream", to: "alert", minPhase: "waiting" },
   { from: "alert", to: "workflow", minPhase: "running" },
   { from: "workflow", to: "rca", minPhase: "running" },
@@ -100,10 +105,9 @@ function nodeActive(nodeId: string, phase: Phase, fault: FaultChannel | null, wo
   const stepMap: Record<string, string[]> = {
     enrich_context: ["workflow", "rca"],
     count_errors: ["workflow", "rca"],
-    hybrid_correlation: ["rca", "case"],
-    run_rca: ["rca"],
+    hybrid_correlation: ["prom", "rca", "case"],
+    run_rca: ["rca", "prom"],
     create_case: ["case"],
-    attach_alert_to_case: ["case"],
     hitl_approval: ["hitl"],
     auto_remediate: ["remediate"],
     remediate: ["remediate", "queue"],
@@ -114,7 +118,9 @@ function nodeActive(nodeId: string, phase: Phase, fault: FaultChannel | null, wo
 
   const minByNode: Record<string, Phase> = {
     logs: "injecting",
+    metrics: "injecting",
     stream: "injecting",
+    prom: "running",
     alert: "waiting",
     workflow: "running",
     rca: "running",
@@ -155,7 +161,7 @@ export function IncidentFlowChart({ fault, phase, workflowStep }: FlowProps) {
         <h2>Incident flow</h2>
         <p>Break → detection → remediation</p>
       </div>
-      <svg viewBox="0 0 400 380" className="flow-svg" role="img" aria-label="Sankey-style incident flow from fault to resolution">
+      <svg viewBox="0 0 400 400" className="flow-svg" role="img" aria-label="Sankey-style incident flow from fault to resolution">
         <defs>
           <linearGradient id="flow-break" x1="0%" y1="0%" x2="100%" y2="0%">
             <stop offset="0%" stopColor="#f87171" stopOpacity="0.55" />
@@ -244,8 +250,6 @@ export function IncidentFlowChart({ fault, phase, workflowStep }: FlowProps) {
           border-radius: 16px;
           padding: 1rem 1rem 0.75rem;
           height: fit-content;
-          position: sticky;
-          top: 1rem;
         }
         .flow-chart-head h2 {
           margin: 0;

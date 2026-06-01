@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { IncidentFlowChart } from "@/components/IncidentFlowChart";
 import { FAULT_CHANNELS, INCIDENT_STEPS } from "@/lib/channels";
+import { TELEMETRY_INGEST_SUMMARY, TELEMETRY_SOURCES } from "@/lib/telemetry";
 import type { DemoConfig, WorkflowExecution } from "@/lib/types";
 
 type Phase =
@@ -35,6 +36,7 @@ function statusClass(status: string) {
   if (status === "completed") return "status-ok";
   if (status === "failed") return "status-bad";
   if (status === "running") return "status-run";
+  if (status === "waiting_for_input") return "status-waiting_for_input";
   return "status-wait";
 }
 
@@ -46,6 +48,8 @@ export default function DemoPage() {
   const [injectedAt, setInjectedAt] = useState<string | null>(null);
   const [execution, setExecution] = useState<ExecutionSummary | null>(null);
   const [pollCount, setPollCount] = useState(0);
+  const [hitlNotes, setHitlNotes] = useState("");
+  const [hitlSubmitting, setHitlSubmitting] = useState(false);
 
   useEffect(() => {
     fetch("/api/config")
@@ -81,7 +85,7 @@ export default function DemoPage() {
 
         if (latest.waitingForHuman) {
           setPhase("hitl");
-          setMessage("Workflow paused for human approval in Kibana (waitForInput).");
+          setMessage("Workflow paused — approve or reject remediation below.");
         } else if (latest.status === "completed") {
           setPhase("done");
           setMessage("Workflow completed successfully.");
@@ -104,9 +108,11 @@ export default function DemoPage() {
   const inject = async (channel: number) => {
     setSelected(channel);
     setPhase("injecting");
-    setMessage("Sending simulated fault logs to otel-demo…");
+    setMessage("Sending OTel logs + metrics to otel-demo…");
     setExecution(null);
     setPollCount(0);
+    setHitlNotes("");
+    setHitlSubmitting(false);
 
     try {
       const res = await fetch("/api/inject", {
@@ -126,6 +132,38 @@ export default function DemoPage() {
     }
   };
 
+  const submitHitlApproval = async (approved: boolean) => {
+    if (!execution || hitlSubmitting) return;
+
+    setHitlSubmitting(true);
+    setMessage(approved ? "Submitting approval…" : "Submitting rejection…");
+
+    try {
+      const res = await fetch(`/api/executions/${execution.id}/resume`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          approved,
+          notes: hitlNotes || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Approval failed");
+
+      setPhase("running");
+      setMessage(
+        approved
+          ? "Approved — workflow resuming remediation…"
+          : "Rejected — workflow will skip remediation and close the case."
+      );
+      setHitlNotes("");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Approval failed");
+    } finally {
+      setHitlSubmitting(false);
+    }
+  };
+
   const selectedFault = useMemo(
     () => FAULT_CHANNELS.find((c) => c.channel === selected),
     [selected]
@@ -141,14 +179,25 @@ export default function DemoPage() {
     return lastDone?.stepId;
   }, [execution]);
 
+  const awaitingHitl =
+    selectedFault?.severity === "high" &&
+    Boolean(execution?.waitingForHuman || phase === "hitl");
+
+  const hitlPending =
+    selectedFault?.severity === "high" &&
+    Boolean(execution) &&
+    phase === "running" &&
+    !awaitingHitl;
+
   return (
     <main className="page">
       <header className="hero">
         <p className="eyebrow">Elastic Observability · Agent Builder · Workflows</p>
         <h1>Adaptive Networks Demo</h1>
         <p className="lede">
-          Inject a simulated router or switch fault, then watch the real{" "}
-          <strong>Network Incident Response</strong> workflow run on otel-demo.
+          Inject a simulated router or switch fault via <strong>OTLP logs and metrics</strong>, then
+          watch the real <strong>Network Incident Response</strong> workflow correlate telemetry with
+          otel-demo <strong>Prometheus</strong> service metrics.
         </p>
         {config && (
           <p className="meta">
@@ -159,6 +208,20 @@ export default function DemoPage() {
             {" · "}Alert interval {config.alertIntervalHint}
           </p>
         )}
+
+        <div className="telemetry-strip">
+          <p className="telemetry-intro">{TELEMETRY_INGEST_SUMMARY}</p>
+          <div className="telemetry-grid">
+            {TELEMETRY_SOURCES.map((source) => (
+              <div key={source.id} className={`telemetry-card telemetry-${source.id}`}>
+                <span className="telemetry-label">{source.label}</span>
+                <p className="telemetry-detail">{source.detail}</p>
+                <code className="telemetry-dest">{source.destination}</code>
+                <span className="telemetry-examples">{source.examples}</span>
+              </div>
+            ))}
+          </div>
+        </div>
       </header>
 
       <div className="demo-layout">
@@ -176,12 +239,23 @@ export default function DemoPage() {
               <div className="fault-head">
                 <span className="ch">CH{String(fault.channel).padStart(2, "0")}</span>
                 <span className={`sev sev-${fault.severity}`}>{fault.severity}</span>
+                {fault.severity === "high" && (
+                  <span className="hitl-tag">HITL approval</span>
+                )}
               </div>
               <h3>{fault.name}</h3>
               <p>{fault.description}</p>
               <code>{fault.errorType}</code>
             </button>
           ))}
+        </div>
+
+        <div className="flow-wrap">
+          <IncidentFlowChart
+            fault={selectedFault ?? null}
+            phase={phase}
+            workflowStep={activeWorkflowStep}
+          />
         </div>
       </section>
 
@@ -199,6 +273,7 @@ export default function DemoPage() {
               key={key}
               className={`tl-step ${
                 phase === key ||
+                (awaitingHitl && key === "hitl") ||
                 (phase === "running" && key === "waiting") ||
                 (phase === "done" && ["running", "waiting", "injecting"].includes(key))
                   ? "active"
@@ -221,9 +296,57 @@ export default function DemoPage() {
         {selectedFault && (
           <p className="hint">
             {selectedFault.severity === "high"
-              ? "High severity: workflow will pause at waitForInput — approve remediation in Kibana."
+              ? "High severity: workflow pauses at waitForInput — approve or reject remediation in this UI."
               : "Low severity: workflow auto-remediates after Agent Builder RCA."}
           </p>
+        )}
+
+        {hitlPending && (
+          <div className="hitl-pending">
+            RCA and case creation in progress — <strong>Approve / Reject</strong> buttons appear when the
+            workflow reaches human approval.
+          </div>
+        )}
+
+        {awaitingHitl && execution && (
+          <div className="hitl-panel hitl-panel-prominent">
+            <h4>Human approval required</h4>
+            <p>
+              Critical fault on <strong>{selectedFault?.name ?? "this incident"}</strong>. Remediation (
+              <code>{selectedFault?.remediationAction}</code>) will not run until you approve.
+            </p>
+            <label className="hitl-notes">
+              <span>Reviewer notes (optional)</span>
+              <textarea
+                rows={2}
+                value={hitlNotes}
+                onChange={(e) => setHitlNotes(e.target.value)}
+                placeholder="e.g. Verified with NOC — safe to reset STP on VLAN 100"
+                disabled={hitlSubmitting}
+              />
+            </label>
+            <div className="hitl-actions">
+              <button
+                type="button"
+                className="btn btn-approve"
+                onClick={() => submitHitlApproval(true)}
+                disabled={hitlSubmitting}
+              >
+                {hitlSubmitting ? "Submitting…" : "Approve remediation"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-reject"
+                onClick={() => submitHitlApproval(false)}
+                disabled={hitlSubmitting}
+              >
+                Reject
+              </button>
+              <a className="btn btn-muted" href={execution.kibanaUrl} target="_blank" rel="noopener noreferrer">
+                View in Kibana
+              </a>
+            </div>
+          </div>
         )}
 
         {execution && (
@@ -238,9 +361,11 @@ export default function DemoPage() {
                   )}
                 </p>
               </div>
-              <a className="btn" href={execution.kibanaUrl} target="_blank" rel="noopener noreferrer">
-                Open in Kibana
-              </a>
+              <div className="exec-links">
+                <a className="btn" href={execution.kibanaUrl} target="_blank" rel="noopener noreferrer">
+                  View execution in Kibana
+                </a>
+              </div>
             </div>
 
             <ul className="steps">
@@ -255,12 +380,6 @@ export default function DemoPage() {
                 </li>
               ))}
             </ul>
-
-            {phase === "hitl" && (
-              <div className="hitl-banner">
-                Paused at <code>hitl_approval</code> — open Kibana to approve or reject remediation.
-              </div>
-            )}
           </div>
         )}
 
@@ -274,15 +393,7 @@ export default function DemoPage() {
           </ul>
         )}
       </section>
-        </div>
-
-        <aside className="demo-aside">
-          <IncidentFlowChart
-            fault={selectedFault ?? null}
-            phase={phase}
-            workflowStep={activeWorkflowStep}
-          />
-        </aside>
+      </div>
       </div>
 
       <footer className="footer">
@@ -302,24 +413,15 @@ export default function DemoPage() {
           padding: 2rem 1.25rem 4rem;
         }
         .demo-layout {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) minmax(300px, 400px);
-          gap: 1.25rem;
-          align-items: start;
+          display: block;
         }
         .demo-main {
           min-width: 0;
         }
-        .demo-aside {
-          min-width: 0;
-        }
-        @media (max-width: 980px) {
-          .demo-layout {
-            grid-template-columns: 1fr;
-          }
-          .demo-aside :global(.flow-chart) {
-            position: static;
-          }
+        .flow-wrap {
+          margin-top: 1.25rem;
+          padding-top: 1.25rem;
+          border-top: 1px solid var(--border);
         }
         .hero {
           margin-bottom: 2rem;
@@ -344,6 +446,78 @@ export default function DemoPage() {
         .meta {
           font-size: 0.85rem;
           color: var(--muted);
+        }
+        .telemetry-strip {
+          margin-top: 1.25rem;
+          padding: 1rem 1.1rem;
+          border-radius: 14px;
+          border: 1px solid var(--border);
+          background: rgba(0, 0, 0, 0.22);
+        }
+        .telemetry-intro {
+          margin: 0 0 0.85rem;
+          font-size: 0.84rem;
+          color: var(--muted);
+          line-height: 1.5;
+          max-width: 920px;
+        }
+        .telemetry-grid {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 0.65rem;
+        }
+        @media (max-width: 900px) {
+          .telemetry-grid {
+            grid-template-columns: 1fr;
+          }
+        }
+        .telemetry-card {
+          padding: 0.75rem 0.85rem;
+          border-radius: 10px;
+          border: 1px solid var(--border);
+          background: rgba(0, 0, 0, 0.18);
+        }
+        .telemetry-otel-logs {
+          border-color: rgba(96, 146, 192, 0.35);
+        }
+        .telemetry-otel-metrics {
+          border-color: rgba(0, 191, 179, 0.35);
+        }
+        .telemetry-prometheus {
+          border-color: rgba(245, 166, 35, 0.35);
+        }
+        .telemetry-label {
+          display: block;
+          font-size: 0.72rem;
+          font-weight: 700;
+          letter-spacing: 0.06em;
+          text-transform: uppercase;
+          color: var(--accent);
+          margin-bottom: 0.35rem;
+        }
+        .telemetry-otel-metrics .telemetry-label {
+          color: #6ee7b7;
+        }
+        .telemetry-prometheus .telemetry-label {
+          color: #fde68a;
+        }
+        .telemetry-detail {
+          margin: 0 0 0.45rem;
+          font-size: 0.78rem;
+          color: var(--text);
+          line-height: 1.4;
+        }
+        .telemetry-dest {
+          display: block;
+          font-size: 0.68rem;
+          margin-bottom: 0.35rem;
+          color: #93c5fd;
+        }
+        .telemetry-examples {
+          display: block;
+          font-size: 0.68rem;
+          color: var(--muted);
+          line-height: 1.35;
         }
         .panel {
           background: var(--panel);
@@ -548,17 +722,106 @@ export default function DemoPage() {
           color: var(--muted);
           text-transform: capitalize;
         }
+        :global(.status-waiting_for_input) {
+          color: var(--warn);
+          font-weight: 600;
+          text-transform: capitalize;
+        }
         :global(.muted) {
           color: var(--muted);
         }
-        .hitl-banner {
-          margin-top: 1rem;
-          padding: 0.75rem 1rem;
-          border-radius: 10px;
-          background: rgba(251, 191, 36, 0.12);
-          border: 1px solid rgba(251, 191, 36, 0.35);
+        .hitl-tag {
+          margin-left: auto;
+          font-size: 0.65rem;
+          font-weight: 600;
+          text-transform: uppercase;
+          letter-spacing: 0.04em;
+          padding: 0.15rem 0.45rem;
+          border-radius: 999px;
+          background: rgba(251, 191, 36, 0.15);
           color: #fde68a;
+          border: 1px solid rgba(251, 191, 36, 0.35);
+        }
+        .hitl-panel {
+          margin-top: 1rem;
+          padding: 1rem 1.1rem;
+          border-radius: 12px;
+          background: rgba(251, 191, 36, 0.08);
+          border: 1px solid rgba(251, 191, 36, 0.35);
+        }
+        .hitl-panel-prominent {
+          margin: 1rem 0;
+          background: rgba(251, 191, 36, 0.12);
+          border-width: 2px;
+          box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.15);
+        }
+        .hitl-pending {
+          margin-top: 0.75rem;
+          padding: 0.65rem 0.85rem;
+          border-radius: 10px;
+          background: rgba(0, 191, 179, 0.08);
+          border: 1px dashed rgba(0, 191, 179, 0.35);
+          color: var(--muted);
+          font-size: 0.82rem;
+          line-height: 1.45;
+        }
+        .hitl-panel h4 {
+          margin: 0 0 0.5rem;
+          color: #fde68a;
+          font-size: 0.95rem;
+        }
+        .hitl-panel p {
+          margin: 0 0 0.85rem;
           font-size: 0.85rem;
+          color: var(--text);
+          line-height: 1.45;
+        }
+        .hitl-notes {
+          display: block;
+          margin-bottom: 0.85rem;
+        }
+        .hitl-notes span {
+          display: block;
+          font-size: 0.75rem;
+          color: var(--muted);
+          margin-bottom: 0.35rem;
+        }
+        .hitl-notes textarea {
+          width: 100%;
+          box-sizing: border-box;
+          padding: 0.55rem 0.65rem;
+          border-radius: 8px;
+          border: 1px solid var(--border);
+          background: rgba(0, 0, 0, 0.25);
+          color: var(--text);
+          font: inherit;
+          resize: vertical;
+        }
+        .hitl-actions {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 0.5rem;
+          align-items: center;
+        }
+        .btn-approve {
+          background: var(--low) !important;
+          border-color: var(--low) !important;
+          color: #052e16 !important;
+          font-weight: 600;
+        }
+        .btn-reject {
+          background: transparent !important;
+          border-color: var(--high) !important;
+          color: var(--high) !important;
+        }
+        .btn-muted {
+          margin-left: auto;
+          font-size: 0.82rem;
+        }
+        @media (max-width: 640px) {
+          .btn-muted {
+            margin-left: 0;
+          }
         }
         .footer {
           text-align: center;

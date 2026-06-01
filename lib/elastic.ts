@@ -88,14 +88,75 @@ export async function getWorkflowExecution(executionId: string) {
   ) as Promise<import("./types").WorkflowExecution>;
 }
 
-export function executionDeepLink(executionId: string, workflowId: string) {
-  const { kibanaUrl } = requireElasticConfig();
-  return `${kibanaUrl}/app/workflows/workflow/${encodeURIComponent(workflowId)}/run/${encodeURIComponent(executionId)}`;
+const TERMINAL_STEP_STATUSES = new Set(["completed", "failed", "cancelled", "skipped"]);
+
+/** True when the workflow is paused at hitl_approval for human input. */
+export function isExecutionWaitingForHitl(detail: import("./types").WorkflowExecution): boolean {
+  const status = (detail.status ?? "").toLowerCase();
+  if (status === "waiting_for_input") return true;
+  if (detail.currentNodeId?.includes("hitl_approval")) return true;
+  return Boolean(
+    detail.stepExecutions?.some(
+      (s) =>
+        s.stepId === "hitl_approval" &&
+        !TERMINAL_STEP_STATUSES.has((s.status ?? "").toLowerCase())
+    )
+  );
 }
 
-export function casesDeepLink() {
+/** True when the resume API can accept an approval/rejection payload. */
+export function canResumeHitlApproval(detail: import("./types").WorkflowExecution): boolean {
+  const status = (detail.status ?? "").toLowerCase();
+  return status === "waiting_for_input" || isExecutionWaitingForHitl(detail);
+}
+
+export interface HitlApprovalInput {
+  approved: boolean;
+  notes?: string;
+  justification?: string;
+}
+
+export async function resumeWorkflowExecution(
+  executionId: string,
+  input: HitlApprovalInput
+) {
+  return kibanaFetch(
+    `/api/workflows/executions/${encodeURIComponent(executionId)}/resume`,
+    {
+      method: "POST",
+      body: JSON.stringify({ input }),
+    }
+  ) as Promise<{ success: boolean; executionId: string; message: string }>;
+}
+
+function kibanaSpacePrefix(spaceId?: string) {
+  if (!spaceId || spaceId === "default") return "";
+  return `/s/${encodeURIComponent(spaceId)}`;
+}
+
+/** Matches Kibana useNavigateToExecution: /app/workflows/{id}?tab=executions&executionId=… */
+export function executionDeepLink(
+  executionId: string,
+  workflowId: string,
+  spaceId = "default"
+) {
   const { kibanaUrl } = requireElasticConfig();
-  return `${kibanaUrl}/app/observability/cases?tags=adaptive-networks`;
+  const params = new URLSearchParams({
+    tab: "executions",
+    executionId,
+    stepExecutionId: "__overview",
+  });
+  return `${kibanaUrl}${kibanaSpacePrefix(spaceId)}/app/workflows/${encodeURIComponent(workflowId)}?${params.toString()}`;
+}
+
+export function workflowsLibraryDeepLink(spaceId = "default") {
+  const { kibanaUrl } = requireElasticConfig();
+  return `${kibanaUrl}${kibanaSpacePrefix(spaceId)}/app/workflows`;
+}
+
+export function casesDeepLink(spaceId = "default") {
+  const { kibanaUrl } = requireElasticConfig();
+  return `${kibanaUrl}${kibanaSpacePrefix(spaceId)}/app/observability/cases?tags=adaptive-networks`;
 }
 
 export function getPublicConfig() {

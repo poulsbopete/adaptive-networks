@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import {
   executionDeepLink,
   getWorkflowExecution,
+  isExecutionWaitingForHitl,
   listWorkflowExecutions,
   resolveIncidentWorkflowId,
 } from "@/lib/elastic";
@@ -38,13 +39,12 @@ export async function GET(request: Request) {
             status: s.status,
             executionTimeMs: s.executionTimeMs,
           })),
-          kibanaUrl: executionDeepLink(detail.id, detail.workflowId),
-          waitingForHuman:
-            detail.status === "running" &&
-            (detail.currentNodeId?.includes("hitl") ||
-              detail.stepExecutions?.some(
-                (s) => s.stepId === "hitl_approval" && s.status !== "completed"
-              )),
+          kibanaUrl: executionDeepLink(
+            detail.id,
+            detail.workflowId,
+            detail.spaceId ?? "default"
+          ),
+          waitingForHuman: isExecutionWaitingForHitl(detail),
         };
       })
     );

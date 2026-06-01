@@ -19,9 +19,12 @@ export async function POST(request: Request) {
       channel: result.channel,
       errorType: result.errorType,
       logsSent: result.logsSent,
+      metricsSent: result.metricsSent,
       injectedAt,
       message:
-        "Fault logs sent to otel-demo. Kibana alert rules evaluate every ~60s, then the Network Incident Response workflow runs.",
+        "OTel logs and metrics sent to otel-demo (logs.otel.adaptive-networks + metrics-*). " +
+        "Hybrid RCA also correlates otel-demo Prometheus-backed service metrics. " +
+        "Kibana alert rules evaluate every ~60s, then the Network Incident Response workflow runs.",
     });
   } catch (error) {
     const status = error instanceof Error && error.message === "Unauthorized" ? 401 : 500;

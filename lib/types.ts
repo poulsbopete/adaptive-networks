@@ -12,6 +12,7 @@ export interface StepExecution {
 export interface WorkflowExecution {
   id: string;
   workflowId: string;
+  spaceId?: string;
   status: string;
   startedAt?: string;
   finishedAt?: string;

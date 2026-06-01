@@ -44,7 +44,7 @@ function faultMessage(channel: number): string {
   }
 }
 
-function buildResource() {
+function buildResource(streamType: "logs" | "metrics" = "logs") {
   return {
     attributes: formatAttrs({
       "service.name": "network-controller",
@@ -53,12 +53,42 @@ function buildResource() {
       "host.name": "network-controller-core-sw01",
       "cloud.provider": "aws",
       "cloud.region": "us-east-1",
-      "data_stream.type": "logs",
+      "telemetry.sdk.language": "nodejs",
+      "telemetry.sdk.name": "opentelemetry",
+      "data_stream.type": streamType,
       "data_stream.dataset": "generic",
       "data_stream.namespace": "default",
-      "elasticsearch.index": "logs.otel",
+      ...(streamType === "logs" ? { "elasticsearch.index": "logs.otel" } : {}),
     }),
   };
+}
+
+function buildGauge(name: string, value: number, unit = "") {
+  const dp: Record<string, unknown> = {
+    timeUnixNano: String(Date.now() * 1_000_000),
+    asDouble: value,
+  };
+  const metric: Record<string, unknown> = { name, gauge: { dataPoints: [dp] } };
+  if (unit) metric.unit = unit;
+  return metric;
+}
+
+function faultMetrics(channel: number) {
+  switch (channel) {
+    case 1:
+      return [buildGauge("network.interface.in_errors", 180, "errors")];
+    case 2:
+      return [buildGauge("network.stp.topology_changes", 24, "changes")];
+    case 3:
+      return [buildGauge("network.bgp.peers_established", 1, "peers")];
+    case 4:
+      return [
+        buildGauge("network.interface.in_errors", 420, "errors"),
+        buildGauge("network.interface.crc_errors", 85, "errors"),
+      ];
+    default:
+      return [];
+  }
 }
 
 function buildLogRecord(channel: number, message: string, offsetMs = 0) {
@@ -92,10 +122,10 @@ export async function injectFaultLogs(channel: number, burst = 6) {
   const records = Array.from({ length: burst }, (_, i) =>
     buildLogRecord(channel, message, i)
   );
-  const payload = {
+  const logsPayload = {
     resourceLogs: [
       {
-        resource: buildResource(),
+        resource: buildResource("logs"),
         scopeLogs: [
           {
             scope: { name: "adaptive-networks-demo" },
@@ -106,19 +136,49 @@ export async function injectFaultLogs(channel: number, burst = 6) {
     ],
   };
 
-  const res = await fetch(`${OTLP_ENDPOINT}/v1/logs`, {
+  const headers = {
+    Authorization: `ApiKey ${ES_API_KEY}`,
+    "Content-Type": "application/json",
+  };
+
+  const logsRes = await fetch(`${OTLP_ENDPOINT}/v1/logs`, {
     method: "POST",
-    headers: {
-      Authorization: `ApiKey ${ES_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
+    headers,
+    body: JSON.stringify(logsPayload),
   });
 
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`OTLP ingest failed (${res.status}): ${text.slice(0, 300)}`);
+  if (!logsRes.ok) {
+    const text = await logsRes.text();
+    throw new Error(`OTLP log ingest failed (${logsRes.status}): ${text.slice(0, 300)}`);
   }
 
-  return { logsSent: burst, errorType: ch.errorType, channel };
+  const metrics = faultMetrics(channel);
+  let metricsSent = 0;
+  if (metrics.length) {
+    const metricsPayload = {
+      resourceMetrics: [
+        {
+          resource: buildResource("metrics"),
+          scopeMetrics: [
+            {
+              scope: { name: "adaptive-networks-demo" },
+              metrics,
+            },
+          ],
+        },
+      ],
+    };
+    const metricsRes = await fetch(`${OTLP_ENDPOINT}/v1/metrics`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(metricsPayload),
+    });
+    if (!metricsRes.ok) {
+      const text = await metricsRes.text();
+      throw new Error(`OTLP metrics ingest failed (${metricsRes.status}): ${text.slice(0, 300)}`);
+    }
+    metricsSent = metrics.length;
+  }
+
+  return { logsSent: burst, metricsSent, errorType: ch.errorType, channel };
 }
