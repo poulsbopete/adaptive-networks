@@ -37,21 +37,23 @@ const PHASE_RANK: Record<Phase, number> = {
   error: 0,
 };
 
+const NODE_W = 84;
+
 const NODES: NodeDef[] = [
-  { id: "fault", col: 0, y: 24, h: 52, label: "Network fault", tone: "break" },
-  { id: "logs", col: 0, y: 96, h: 40, label: "OTel logs", sub: "OTLP /v1/logs", tone: "break" },
-  { id: "metrics", col: 0, y: 152, h: 40, label: "OTel metrics", sub: "OTLP /v1/metrics", tone: "break" },
-  { id: "stream", col: 0, y: 208, h: 44, label: "Elastic ingest", sub: "logs + metrics streams", tone: "neutral" },
-  { id: "prom", col: 1, y: 24, h: 40, label: "Prometheus", sub: "otel-demo services", tone: "neutral" },
-  { id: "alert", col: 1, y: 84, h: 44, label: "Alert rule", sub: "~60s · OTel logs", tone: "detect" },
-  { id: "workflow", col: 1, y: 150, h: 44, label: "Workflow", sub: "Incident response", tone: "detect" },
-  { id: "rca", col: 1, y: 216, h: 44, label: "Agent RCA", sub: "logs + Prom metrics", tone: "detect" },
-  { id: "case", col: 1, y: 282, h: 44, label: "Case", sub: "Hybrid correlation", tone: "detect" },
-  { id: "hitl", col: 2, y: 32, h: 44, label: "Human approval", sub: "waitForInput", tone: "hitl" },
-  { id: "remediate", col: 2, y: 108, h: 44, label: "Remediation", tone: "fix" },
-  { id: "queue", col: 2, y: 178, h: 44, label: "Action queue", sub: "remediation index", tone: "fix" },
-  { id: "poller", col: 2, y: 248, h: 44, label: "Poller", sub: "Clears fault channel", tone: "fix" },
-  { id: "resolved", col: 2, y: 318, h: 44, label: "Resolved", sub: "Case closed", tone: "fix" },
+  { id: "fault", col: 0, y: 12, h: 28, label: "Network fault", tone: "break" },
+  { id: "logs", col: 0, y: 44, h: 24, label: "OTel logs", sub: "OTLP /v1/logs", tone: "break" },
+  { id: "metrics", col: 0, y: 72, h: 24, label: "OTel metrics", sub: "OTLP /v1/metrics", tone: "break" },
+  { id: "stream", col: 0, y: 100, h: 24, label: "Elastic ingest", sub: "logs + metrics", tone: "neutral" },
+  { id: "prom", col: 1, y: 12, h: 24, label: "Prometheus", sub: "otel-demo", tone: "neutral" },
+  { id: "alert", col: 1, y: 40, h: 24, label: "Alert rule", sub: "~60s · logs", tone: "detect" },
+  { id: "workflow", col: 1, y: 68, h: 24, label: "Workflow", sub: "Incident resp.", tone: "detect" },
+  { id: "rca", col: 1, y: 96, h: 24, label: "Agent RCA", sub: "logs + metrics", tone: "detect" },
+  { id: "case", col: 1, y: 124, h: 24, label: "Case", sub: "Hybrid corr.", tone: "detect" },
+  { id: "hitl", col: 2, y: 12, h: 24, label: "Human approval", sub: "waitForInput", tone: "hitl" },
+  { id: "remediate", col: 2, y: 40, h: 24, label: "Remediation", tone: "fix" },
+  { id: "queue", col: 2, y: 68, h: 24, label: "Action queue", sub: "remediation idx", tone: "fix" },
+  { id: "poller", col: 2, y: 96, h: 24, label: "Poller", sub: "Clear channel", tone: "fix" },
+  { id: "resolved", col: 2, y: 124, h: 24, label: "Resolved", sub: "Case closed", tone: "fix" },
 ];
 
 const LINKS: LinkDef[] = [
@@ -73,11 +75,11 @@ const LINKS: LinkDef[] = [
 ];
 
 function colX(col: 0 | 1 | 2) {
-  return [8, 148, 288][col];
+  return [6, 122, 238][col];
 }
 
 function nodeBox(node: NodeDef) {
-  return { x: colX(node.col), y: node.y, w: 96, h: node.h };
+  return { x: colX(node.col), y: node.y, w: NODE_W, h: node.h };
 }
 
 function linkPath(from: NodeDef, to: NodeDef) {
@@ -135,6 +137,10 @@ function nodeActive(nodeId: string, phase: Phase, fault: FaultChannel | null, wo
   return phaseAtLeast(phase, minByNode[nodeId] ?? "idle");
 }
 
+function truncate(text: string, max: number) {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
 export function IncidentFlowChart({ fault, phase, workflowStep }: FlowProps) {
   const isHigh = fault?.severity === "high";
   const visibleLinks = LINKS.filter((l) => !l.skipIfLow || isHigh);
@@ -159,42 +165,23 @@ export function IncidentFlowChart({ fault, phase, workflowStep }: FlowProps) {
     <div className="flow-chart">
       <div className="flow-chart-head">
         <h2>Incident flow</h2>
-        <p>Break → detection → remediation</p>
+        <p>Break → detect → remediate</p>
       </div>
-      <svg viewBox="0 0 400 400" className="flow-svg" role="img" aria-label="Sankey-style incident flow from fault to resolution">
-        <defs>
-          <linearGradient id="flow-break" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#f87171" stopOpacity="0.55" />
-            <stop offset="100%" stopColor="#fb923c" stopOpacity="0.35" />
-          </linearGradient>
-          <linearGradient id="flow-detect" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#00bfb3" stopOpacity="0.5" />
-            <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.35" />
-          </linearGradient>
-          <linearGradient id="flow-fix" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#34d399" stopOpacity="0.5" />
-            <stop offset="100%" stopColor="#6ee7b7" stopOpacity="0.4" />
-          </linearGradient>
-          <linearGradient id="flow-hitl" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#fbbf24" stopOpacity="0.55" />
-            <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.35" />
-          </linearGradient>
-        </defs>
-
+      <svg viewBox="0 0 328 152" className="flow-svg" role="img" aria-label="Compact incident flow from fault to resolution">
         {visibleLinks.map((link) => {
           const from = nodeById[link.from];
           const to = nodeById[link.to];
           if (!from || !to) return null;
           const active = phaseAtLeast(phase, link.minPhase) && phase !== "error";
           const strokeColor = !active
-            ? "rgba(148,163,184,0.12)"
+            ? "rgba(148,163,184,0.1)"
             : to.tone === "fix" || to.id === "resolved"
-              ? "rgba(52,211,153,0.45)"
+              ? "rgba(52,211,153,0.4)"
               : to.tone === "hitl" || from.id === "hitl"
-                ? "rgba(251,191,36,0.5)"
+                ? "rgba(251,191,36,0.45)"
                 : from.tone === "break" || to.tone === "break"
-                  ? "rgba(248,113,113,0.5)"
-                  : "rgba(0,191,179,0.45)";
+                  ? "rgba(248,113,113,0.45)"
+                  : "rgba(0,191,179,0.4)";
           return (
             <path
               key={`${link.from}-${link.to}`}
@@ -202,7 +189,7 @@ export function IncidentFlowChart({ fault, phase, workflowStep }: FlowProps) {
               className={`flow-link ${active ? "active" : ""}`}
               fill="none"
               stroke={strokeColor}
-              strokeWidth={active ? 14 : 9}
+              strokeWidth={active ? 5 : 3}
               strokeLinecap="butt"
             />
           );
@@ -214,8 +201,8 @@ export function IncidentFlowChart({ fault, phase, workflowStep }: FlowProps) {
             const box = nodeBox(node);
             return (
               <g key={node.id} className="flow-node tone-neutral" opacity={0.35}>
-                <rect x={box.x} y={box.y} width={box.w} height={box.h} rx="8" className="flow-node-bg" strokeDasharray="4 3" />
-                <text x={box.x + box.w / 2} y={box.y + 26} textAnchor="middle" className="flow-node-label">
+                <rect x={box.x} y={box.y} width={box.w} height={box.h} rx="4" className="flow-node-bg" strokeDasharray="3 2" />
+                <text x={box.x + box.w / 2} y={box.y + 15} textAnchor="middle" className="flow-node-label">
                   HITL skipped
                 </text>
               </g>
@@ -225,52 +212,59 @@ export function IncidentFlowChart({ fault, phase, workflowStep }: FlowProps) {
           const active = nodeActive(node.id, phase, fault, workflowStep);
           return (
             <g key={node.id} className={`flow-node ${active ? "active" : ""} tone-${node.tone ?? "neutral"}`}>
-              <rect x={box.x} y={box.y} width={box.w} height={box.h} rx="8" className="flow-node-bg" />
-              <text x={box.x + box.w / 2} y={box.y + (node.sub ? 18 : 24)} textAnchor="middle" className="flow-node-label">
-                {node.label.length > 18 ? `${node.label.slice(0, 16)}…` : node.label}
+              <rect x={box.x} y={box.y} width={box.w} height={box.h} rx="4" className="flow-node-bg" />
+              <text x={box.x + box.w / 2} y={box.y + (node.sub ? 11 : 14)} textAnchor="middle" className="flow-node-label">
+                {truncate(node.label, 14)}
               </text>
               {node.sub && (
-                <text x={box.x + box.w / 2} y={box.y + 34} textAnchor="middle" className="flow-node-sub">
-                  {node.sub.length > 22 ? `${node.sub.slice(0, 20)}…` : node.sub}
+                <text x={box.x + box.w / 2} y={box.y + 20} textAnchor="middle" className="flow-node-sub">
+                  {truncate(node.sub, 16)}
                 </text>
               )}
             </g>
           );
         })}
 
-        <text x={52} y={12} className="flow-col-label">Break</text>
-        <text x={192} y={12} className="flow-col-label">Detect</text>
-        <text x={332} y={12} className="flow-col-label">Remediate</text>
+        <text x={48} y={8} className="flow-col-label">Break</text>
+        <text x={164} y={8} className="flow-col-label">Detect</text>
+        <text x={280} y={8} className="flow-col-label">Remediate</text>
       </svg>
 
       <style jsx>{`
         .flow-chart {
-          background: rgba(0, 0, 0, 0.22);
+          background: rgba(0, 0, 0, 0.18);
           border: 1px solid var(--border);
-          border-radius: 16px;
-          padding: 1rem 1rem 0.75rem;
+          border-radius: 12px;
+          padding: 0.55rem 0.65rem 0.45rem;
           height: fit-content;
+        }
+        .flow-chart-head {
+          display: flex;
+          align-items: baseline;
+          gap: 0.5rem;
+          margin-bottom: 0.25rem;
         }
         .flow-chart-head h2 {
           margin: 0;
-          font-size: 0.95rem;
+          font-size: 0.82rem;
           color: var(--accent);
         }
         .flow-chart-head p {
-          margin: 0.25rem 0 0.5rem;
-          font-size: 0.78rem;
+          margin: 0;
+          font-size: 0.68rem;
           color: var(--muted);
         }
         .flow-svg {
           width: 100%;
+          max-height: 168px;
           height: auto;
           display: block;
         }
         .flow-svg :global(.flow-col-label) {
           fill: var(--muted);
-          font-size: 9px;
+          font-size: 6.5px;
           font-weight: 600;
-          letter-spacing: 0.06em;
+          letter-spacing: 0.05em;
           text-transform: uppercase;
         }
         .flow-svg :global(.flow-node-bg) {
@@ -279,7 +273,7 @@ export function IncidentFlowChart({ fault, phase, workflowStep }: FlowProps) {
           stroke-width: 1;
         }
         .flow-svg :global(.flow-node.active .flow-node-bg) {
-          stroke-width: 1.5;
+          stroke-width: 1.25;
         }
         .flow-svg :global(.flow-node.tone-break.active .flow-node-bg) {
           stroke: rgba(248, 113, 113, 0.55);
@@ -299,15 +293,15 @@ export function IncidentFlowChart({ fault, phase, workflowStep }: FlowProps) {
         }
         .flow-svg :global(.flow-node-label) {
           fill: #e2e8f0;
-          font-size: 9px;
+          font-size: 7px;
           font-weight: 600;
         }
         .flow-svg :global(.flow-node-sub) {
           fill: #94a3b8;
-          font-size: 7.5px;
+          font-size: 6px;
         }
         .flow-svg :global(.flow-link.active) {
-          filter: drop-shadow(0 0 6px rgba(0, 191, 179, 0.25));
+          filter: drop-shadow(0 0 3px rgba(0, 191, 179, 0.2));
         }
       `}</style>
     </div>

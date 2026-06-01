@@ -419,8 +419,8 @@ export default function DemoPage() {
           min-width: 0;
         }
         .flow-wrap {
-          margin-top: 1.25rem;
-          padding-top: 1.25rem;
+          margin-top: 0.85rem;
+          padding-top: 0.85rem;
           border-top: 1px solid var(--border);
         }
         .hero {
