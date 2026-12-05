@@ -9,6 +9,16 @@ simulator/.chaos_state.json
 .DS_Store
 node_modules/
 .next/
+.env.otel-elastic
+.env.vercel.elastic
 .env.local
 web/node_modules/
 web/.next/
+
+# Secrets / local env (never commit)
+.env
+.env.*
+!.env.example
+!.env*.example
+*.env.backup*
+.env.vercel*
